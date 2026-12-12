@@ -1,20 +1,31 @@
 package ru.glazgosmile.metmuseum.ui.profile
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -24,6 +35,9 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import java.io.ByteArrayOutputStream
+import java.util.Locale
+import ru.glazgosmile.metmuseum.utils.NotificationScheduler
+import ru.glazgosmile.metmuseum.utils.isValidTime
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -34,17 +48,28 @@ fun EditProfileScreen(
     val profile by viewModel.profile.collectAsStateWithLifecycle()
     val context = LocalContext.current
 
-    var fullName by remember { mutableStateOf("") }
-    var position by remember { mutableStateOf("") }
-    var resumeUrl by remember { mutableStateOf("") }
+    var fullName by rememberSaveable { mutableStateOf("") }
+    var position by rememberSaveable { mutableStateOf("") }
+    var resumeUrl by rememberSaveable { mutableStateOf("") }
     var newAvatarBytes by remember { mutableStateOf<ByteArray?>(null) }
     var previewAvatar by remember { mutableStateOf<Any?>(null) }
 
+    var favoriteTime by rememberSaveable { mutableStateOf("") }
+    var initialized by rememberSaveable { mutableStateOf(false) }
+    var showTimePicker by rememberSaveable { mutableStateOf(false) }
+    var isSaving by remember { mutableStateOf(false) }
+    val validTime = isValidTime(favoriteTime)
+
     LaunchedEffect(profile) {
-        if (fullName.isEmpty()) fullName = profile.fullName
-        if (position.isEmpty()) position = profile.position
-        if (resumeUrl.isEmpty()) resumeUrl = profile.resumeUrl
-        if (previewAvatar == null) previewAvatar = profile.avatarPath
+        val saved = profile ?: return@LaunchedEffect
+        if (!initialized) {
+            fullName = saved.fullName
+            position = saved.position
+            resumeUrl = saved.resumeUrl
+            favoriteTime = saved.favoriteTime
+            initialized = true
+        }
+        if (previewAvatar == null) previewAvatar = saved.avatarPath
     }
 
     var showImageSourceDialog by remember { mutableStateOf(false) }
@@ -53,8 +78,9 @@ fun EditProfileScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            val inputStream = context.contentResolver.openInputStream(it)
-            newAvatarBytes = inputStream?.readBytes()
+            newAvatarBytes = context.contentResolver.openInputStream(it)?.use { stream ->
+                stream.readBytes()
+            }
             previewAvatar = it
         }
     }
@@ -90,6 +116,61 @@ fun EditProfileScreen(
         }
     }
 
+    fun saveProfile() {
+        viewModel.updateProfile(
+            fullName, position, resumeUrl, newAvatarBytes, favoriteTime,
+            onSuccess = { exactAlarm ->
+                isSaving = false
+                val message = when {
+                    !NotificationManagerCompat.from(context).areNotificationsEnabled() ->
+                        "Профиль сохранён. Разрешите уведомления в настройках приложения."
+                    exactAlarm -> "Напоминание установлено на $favoriteTime"
+                    else -> "Напоминание установлено, но без разрешения возможна задержка."
+                }
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                onBack()
+            },
+            onError = { message ->
+                isSaving = false
+                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    val exactAlarmLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) {
+        isSaving = true
+        saveProfile()
+    }
+
+    fun requestExactAlarmOrSave() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            !NotificationScheduler.canScheduleExactly(context)
+        ) {
+            try {
+                Toast.makeText(context, "Разрешите точные напоминания, чтобы получить уведомление вовремя.", Toast.LENGTH_LONG).show()
+                exactAlarmLauncher.launch(
+                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                )
+                return
+            } catch (_: ActivityNotFoundException) {
+            } catch (_: SecurityException) {
+            }
+        }
+        saveProfile()
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        isSaving = true
+        requestExactAlarmOrSave()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -100,10 +181,20 @@ fun EditProfileScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = {
-                        viewModel.updateProfile(fullName, position, resumeUrl, newAvatarBytes)
-                        onBack()
-                    }) {
+                    IconButton(
+                        enabled = initialized && profile != null && validTime && !isSaving,
+                        onClick = {
+                            isSaving = true
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                                PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            } else {
+                                requestExactAlarmOrSave()
+                            }
+                        }
+                    ) {
                         Icon(Icons.Default.Check, contentDescription = "Сохранить")
                     }
                 }
@@ -114,14 +205,15 @@ fun EditProfileScreen(
             modifier = Modifier
                 .padding(padding)
                 .padding(16.dp)
-                .fillMaxSize(),
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
                     .size(120.dp)
                     .clip(CircleShape)
-                    .clickable { showImageSourceDialog = true },
+                    .clickable(enabled = initialized && !isSaving) { showImageSourceDialog = true },
                 contentAlignment = Alignment.Center
             ) {
                 if (previewAvatar != null) {
@@ -137,6 +229,7 @@ fun EditProfileScreen(
                 value = fullName,
                 onValueChange = { fullName = it },
                 label = { Text("ФИО") },
+                enabled = initialized && !isSaving,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -146,6 +239,7 @@ fun EditProfileScreen(
                 value = position,
                 onValueChange = { position = it },
                 label = { Text("Должность") },
+                enabled = initialized && !isSaving,
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -155,9 +249,57 @@ fun EditProfileScreen(
                 value = resumeUrl,
                 onValueChange = { resumeUrl = it },
                 label = { Text("Ссылка на резюме (PDF)") },
+                enabled = initialized && !isSaving,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            OutlinedTextField(
+                value = favoriteTime,
+                onValueChange = { favoriteTime = it },
+                label = { Text("Время любимой пары") },
+                placeholder = { Text("HH:mm") },
+                singleLine = true,
+                enabled = initialized && !isSaving,
+                isError = favoriteTime.isNotEmpty() && !validTime,
+                supportingText = {
+                    Text(
+                        if (favoriteTime.isNotEmpty() && !validTime)
+                            "Введите время от 00:00 до 23:59 в формате HH:mm"
+                        else "Обязательное поле (HH:mm)"
+                    )
+                },
+                trailingIcon = {
+                    IconButton(onClick = { showTimePicker = true }, enabled = initialized && !isSaving) {
+                        Icon(Icons.Default.DateRange, contentDescription = "Выбрать время")
+                    }
+                },
                 modifier = Modifier.fillMaxWidth()
             )
         }
+    }
+
+    if (showTimePicker) {
+        val pickerState = rememberTimePickerState(
+            initialHour = if (validTime) favoriteTime.substringBefore(":").toInt() else 12,
+            initialMinute = if (validTime) favoriteTime.substringAfter(":").toInt() else 0,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            title = { Text("Время любимой пары") },
+            text = { TimePicker(state = pickerState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    favoriteTime = String.format(Locale.ROOT, "%02d:%02d", pickerState.hour, pickerState.minute)
+                    showTimePicker = false
+                }) { Text("Выбрать") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) { Text("Отмена") }
+            }
+        )
     }
 
     if (showImageSourceDialog) {

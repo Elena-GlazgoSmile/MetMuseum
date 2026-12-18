@@ -1,7 +1,6 @@
 package ru.glazgosmile.metmuseum.data.repository
 
 import android.content.Context
-import dagger.hilt.android.qualifiers.ApplicationContext
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -16,7 +15,7 @@ import javax.inject.Inject
 private val Context.profileDataStore by preferencesDataStore(name = "user_profile")
 
 class ProfileRepositoryImpl @Inject constructor(
-    @ApplicationContext private val context: Context
+    private val context: Context
 ) : ProfileRepository {
 
     companion object {

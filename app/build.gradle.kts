@@ -39,8 +39,8 @@ android {
 }
 
 dependencies {
-    implementation(project(":feature:profile"))
     implementation(platform(libs.androidx.compose.bom))
+    implementation(project(":feature:profile"))
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)

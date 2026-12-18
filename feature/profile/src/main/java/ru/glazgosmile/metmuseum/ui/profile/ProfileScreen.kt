@@ -22,6 +22,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import java.io.File
+import ru.glazgosmile.metmuseum.domain.model.UserProfile
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,7 +30,8 @@ fun ProfileScreen(
     onEditClick: () -> Unit,
     viewModel: ProfileViewModel = hiltViewModel()
 ) {
-    val profile by viewModel.profile.collectAsStateWithLifecycle()
+    val loadedProfile by viewModel.profile.collectAsStateWithLifecycle()
+    val profile = loadedProfile ?: UserProfile()
     val context = LocalContext.current
 
     Scaffold(
@@ -81,6 +83,11 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            if (profile.favoriteTime.isNotBlank()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                Text("Время любимой пары: ${profile.favoriteTime}")
             }
 
             Spacer(modifier = Modifier.height(32.dp))
